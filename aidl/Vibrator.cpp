@@ -166,6 +166,8 @@ InputFFDevice::InputFFDevice()
         if (!test_bit(FF_CONSTANT, ffBitmask) && test_bit(FF_RUMBLE, ffBitmask)) {
             mVibraFd = fd;
             mRumbleOnly = true;
+            /* The strength goes with each rumble effect */
+            mSupportGain = true;
             break;
         }
 
@@ -342,6 +344,12 @@ int InputFFDevice::setAmplitude(uint8_t amplitude) {
 
     tmp = amplitude * (STRONG_MAGNITUDE - LIGHT_MAGNITUDE) / 255;
     tmp += LIGHT_MAGNITUDE;
+
+    if (mRumbleOnly) {
+        mCurrMagnitude = tmp;
+        return 0;
+    }
+
     ie.type = EV_FF;
     ie.code = FF_GAIN;
     ie.value = tmp;
@@ -619,6 +627,11 @@ ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength es, const std
         return ndk::ScopedAStatus(AStatus_fromExceptionCode(EX_UNSUPPORTED_OPERATION));
 
     ALOGD("Vibrator perform effect %d", effect);
+
+    /* Have the framework play its fallback waveforms for those instead */
+    if (ff.mRumbleOnly)
+        return ndk::ScopedAStatus(AStatus_fromExceptionCode(EX_UNSUPPORTED_OPERATION));
+
     if (Offload.mEnabled == 1) {
         if ((effect < Effect::CLICK) ||
             ((effect > Effect::HEAVY_CLICK) && (effect < Effect::RINGTONE_12)) ||
@@ -651,7 +664,7 @@ ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength es, const std
 }
 
 ndk::ScopedAStatus Vibrator::getSupportedEffects(std::vector<Effect>* _aidl_return) {
-    if (ledVib.mDetected)
+    if (ledVib.mDetected || ff.mRumbleOnly)
         return ndk::ScopedAStatus::ok();
 
     if (Offload.mEnabled == 1)
