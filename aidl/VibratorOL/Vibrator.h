@@ -77,6 +77,7 @@ public:
     bool isPresent();
     bool mSupportGain;
     bool mSupportEffects;
+    bool mRumbleOnly;
     bool mSupportExternalControl;
     bool mInExternalControl;
 

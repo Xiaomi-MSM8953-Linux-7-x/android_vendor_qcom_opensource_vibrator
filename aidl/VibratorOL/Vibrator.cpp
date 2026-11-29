@@ -103,6 +103,7 @@ InputFFDevice::InputFFDevice()
     mVibraFd = INVALID_VALUE;
     mSupportGain = false;
     mSupportEffects = false;
+    mRumbleOnly = false;
     mSupportExternalControl = false;
     mCurrAppId = INVALID_VALUE;
     mCurrMagnitude = 0x7fff;
@@ -144,7 +145,8 @@ InputFFDevice::InputFFDevice()
                 && strcmp(name, "drv260x:haptics")
                 && strcmp(name, "drv2624:haptics")
                 && strcmp(name, "haptic_rt")
-                && strcmp(name, "si_haptic")) {
+                && strcmp(name, "si_haptic")
+                && strcmp(name, "spmi_haptics")) {
             ALOGD("not a supported haptics device\n");
             close(fd);
             continue;
@@ -156,6 +158,17 @@ InputFFDevice::InputFFDevice()
             ALOGE("ioctl failed, errno = %d", errno);
             close(fd);
             continue;
+        }
+
+        /*
+         * The mainline PMI8950 haptics driver only takes rumble effects, the
+         * periodic ones memless emulates aside: play the constant vibrations
+         * as those, with no predefined effects.
+         */
+        if (!test_bit(FF_CONSTANT, ffBitmask) && test_bit(FF_RUMBLE, ffBitmask)) {
+            mVibraFd = fd;
+            mRumbleOnly = true;
+            break;
         }
 
         if (test_bit(FF_CONSTANT, ffBitmask) ||
@@ -266,6 +279,11 @@ int InputFFDevice::play(int effectId, uint32_t timeoutMs, long *playLengthMs) {
                 effect.u.periodic.custom_len = sizeof(*stream);
             }
 #endif
+        } else if (mRumbleOnly) {
+            effect.type = FF_RUMBLE;
+            // The driver takes the strength in percent, in the high byte
+            effect.u.rumble.strong_magnitude = (mCurrMagnitude * 100 / 0x7fff) << 8;
+            effect.replay.length = timeoutMs;
         } else {
             effect.type = FF_CONSTANT;
             effect.u.constant.level = mCurrMagnitude;
