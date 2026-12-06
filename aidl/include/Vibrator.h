@@ -45,6 +45,7 @@ public:
     int setAmplitude(uint8_t amplitude);
     bool mSupportGain;
     bool mSupportEffects;
+    bool mRumbleOnly;
     bool mSupportExternalControl;
     bool mInExternalControl;
 private:

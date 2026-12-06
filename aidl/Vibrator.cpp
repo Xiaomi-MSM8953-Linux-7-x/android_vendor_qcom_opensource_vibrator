@@ -81,6 +81,7 @@ InputFFDevice::InputFFDevice()
     mVibraFd = INVALID_VALUE;
     mSupportGain = false;
     mSupportEffects = false;
+    mRumbleOnly = false;
     mSupportExternalControl = false;
     mCurrAppId = INVALID_VALUE;
     mCurrMagnitude = 0x7fff;
@@ -113,7 +114,8 @@ InputFFDevice::InputFFDevice()
             continue;
         }
 
-        if (strcmp(name, "qcom-hv-haptics") && strcmp(name, "qti-haptics")) {
+        if (strcmp(name, "qcom-hv-haptics") && strcmp(name, "qti-haptics")
+                && strcmp(name, "spmi_haptics")) {
             ALOGD("not a qcom/qti haptics device\n");
             close(fd);
             continue;
@@ -125,6 +127,19 @@ InputFFDevice::InputFFDevice()
             ALOGE("ioctl failed, errno = %d", errno);
             close(fd);
             continue;
+        }
+
+        /*
+         * The mainline PMI8950 haptics driver only takes rumble effects, the
+         * periodic ones memless emulates aside: play the constant vibrations
+         * as those, with no predefined effects.
+         */
+        if (!test_bit(FF_CONSTANT, ffBitmask) && test_bit(FF_RUMBLE, ffBitmask)) {
+            mVibraFd = fd;
+            mRumbleOnly = true;
+            /* The strength goes with each rumble effect */
+            mSupportGain = true;
+            break;
         }
 
         if (test_bit(FF_CONSTANT, ffBitmask) ||
@@ -220,6 +235,11 @@ int InputFFDevice::play(int effectId, uint32_t timeoutMs, long *playLengthMs) {
                 effect.u.periodic.custom_len = sizeof(*stream);
             }
 #endif
+        } else if (mRumbleOnly) {
+            effect.type = FF_RUMBLE;
+            // The driver takes the strength in percent, in the high byte
+            effect.u.rumble.strong_magnitude = (mCurrMagnitude * 100 / 0x7fff) << 8;
+            effect.replay.length = timeoutMs;
         } else {
             effect.type = FF_CONSTANT;
             effect.u.constant.level = mCurrMagnitude;
@@ -290,6 +310,12 @@ int InputFFDevice::setAmplitude(uint8_t amplitude) {
 
     tmp = amplitude * (STRONG_MAGNITUDE - LIGHT_MAGNITUDE) / 255;
     tmp += LIGHT_MAGNITUDE;
+
+    if (mRumbleOnly) {
+        mCurrMagnitude = tmp;
+        return 0;
+    }
+
     ie.type = EV_FF;
     ie.code = FF_GAIN;
     ie.value = tmp;
@@ -475,6 +501,10 @@ ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength es, const std
 
     ALOGD("Vibrator perform effect %d", effect);
 
+    /* Have the framework play its fallback waveforms for those instead */
+    if (ff.mRumbleOnly)
+        return ndk::ScopedAStatus(AStatus_fromExceptionCode(EX_UNSUPPORTED_OPERATION));
+
 #ifdef TARGET_SUPPORTS_OFFLOAD
     if (effect < Effect::CLICK ||  effect > Effect::RINGTONE_15)
 #else
@@ -503,7 +533,7 @@ ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength es, const std
 }
 
 ndk::ScopedAStatus Vibrator::getSupportedEffects(std::vector<Effect>* _aidl_return) {
-    if (ledVib.mDetected)
+    if (ledVib.mDetected || ff.mRumbleOnly)
         return ndk::ScopedAStatus::ok();
 
 #ifdef TARGET_SUPPORTS_OFFLOAD
