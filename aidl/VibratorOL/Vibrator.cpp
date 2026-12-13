@@ -283,9 +283,10 @@ int InputFFDevice::play(int effectId, uint32_t timeoutMs, long *playLengthMs) {
 #endif
         } else if (mRumbleOnly) {
             effect.type = FF_RUMBLE;
-            // The driver takes the strength in percent, in the high byte
-            effect.u.rumble.strong_magnitude = (mCurrMagnitude * 100 / 0x7fff) << 8;
+            effect.u.rumble.strong_magnitude = rumbleMagnitude();
             effect.replay.length = timeoutMs;
+            mRumbleEnd = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(timeoutMs);
         } else {
             effect.type = FF_CONSTANT;
             effect.u.constant.level = mCurrMagnitude;
@@ -340,6 +341,48 @@ errout:
     return ret;
 }
 
+uint16_t InputFFDevice::rumbleMagnitude() {
+    // The driver takes the strength in percent, in the high byte
+    int percent = mCurrMagnitude * 100 / STRONG_MAGNITUDE;
+
+    // Keep a faint step from turning into a stop
+    if (percent == 0 && mCurrMagnitude > 0)
+        percent = 1;
+
+    return percent << 8;
+}
+
+/*
+ * Apply a new strength to the rumble effect playing now, for the time it
+ * has left: memless restarts an effect uploaded again while it plays.
+ */
+int InputFFDevice::updateRumble() {
+    struct ff_effect effect;
+    int ret;
+
+    if (mCurrAppId == INVALID_VALUE)
+        return 0;
+
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            mRumbleEnd - std::chrono::steady_clock::now()).count();
+    if (left <= 0)
+        return 0;
+
+    memset(&effect, 0, sizeof(effect));
+    effect.type = FF_RUMBLE;
+    effect.id = mCurrAppId;
+    effect.u.rumble.strong_magnitude = rumbleMagnitude();
+    effect.replay.length = left;
+
+    ret = TEMP_FAILURE_RETRY(ioctl(mVibraFd, EVIOCSFF, &effect));
+    if (ret == -1) {
+        ALOGE("ioctl EVIOCSFF failed, errno = %d", -errno);
+        return ret;
+    }
+
+    return 0;
+}
+
 int InputFFDevice::on(int32_t timeoutMs) {
     return play(INVALID_VALUE, timeoutMs, NULL);
 }
@@ -360,8 +403,10 @@ int InputFFDevice::setAmplitude(uint8_t amplitude) {
     tmp = amplitude * STRONG_MAGNITUDE / 255;
 
     if (mRumbleOnly) {
+        std::lock_guard<std::mutex> lock(mtx);
+
         mCurrMagnitude = tmp;
-        return 0;
+        return updateRumble();
     }
 
     ie.type = EV_FF;
@@ -763,6 +808,13 @@ ndk::ScopedAStatus VibratorOL::setAmplitude(float amplitude) {
         return ndk::ScopedAStatus(AStatus_fromExceptionCode(EX_UNSUPPORTED_OPERATION));
 
     ALOGD("Vibrator set amplitude: %f", amplitude);
+
+    /*
+     * The framework leaves the default amplitude of its fallback waveforms
+     * unresolved: play those at full strength rather than keep the last one.
+     */
+    if (ff.mRumbleOnly && amplitude == -1.0f)
+        amplitude = 1.0f;
 
     if (amplitude <= 0.0f || amplitude > 1.0f)
         return ndk::ScopedAStatus(AStatus_fromExceptionCode(EX_ILLEGAL_ARGUMENT));

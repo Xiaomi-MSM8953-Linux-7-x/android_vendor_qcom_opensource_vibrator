@@ -34,6 +34,7 @@
 #pragma once
 
 #include <aidl/android/hardware/vibrator/BnVibrator.h>
+#include <chrono>
 #include <thread>
 #include <mutex>
 
@@ -83,9 +84,12 @@ public:
 
 private:
     int play(int effectId, uint32_t timeoutMs, long *playLengthMs);
+    int updateRumble();
+    uint16_t rumbleMagnitude();
     int mVibraFd;
     int16_t mCurrAppId;
     int16_t mCurrMagnitude;
+    std::chrono::steady_clock::time_point mRumbleEnd;
     std::mutex mtx;
 };
 
